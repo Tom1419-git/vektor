@@ -134,9 +134,11 @@ async def _vps_ram_lines() -> list[str]:
 async def _lvm_lines() -> list[str]:
     """Thin pools + VG libres via node_exporter (textfile lvm_thin.prom)."""
     lines: list[str] = []
+    # Adresse NetBird du PVE : le pare-feu PVE bloque le 9100 depuis le LAN
+    # (relais NetBird du Raspberry), l'adresse 192.168.1.60 ne repond plus.
     try:
         async with httpx.AsyncClient(timeout=8) as client:
-            response = await client.get("http://192.168.1.60:9100/metrics")
+            response = await client.get("http://100.70.106.46:9100/metrics")
         if response.status_code != 200:
             return lines
         pools, vg_free = _parse_textfile(response.text)
