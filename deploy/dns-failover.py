@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Failover DNS Cloudflare pour *.mayoraz-net.ch — côté VPS.
+"""Failover DNS Cloudflare de la zone — côté VPS.
 
-Armé UNIQUEMENT si /opt/caddy/cf.env contient CF_API_TOKEN et CF_ZONE_ID
-(token avec permission Zone.DNS Edit). Sinon : exit 2 avec un message
+Armé UNIQUEMENT si /opt/caddy/cf.env contient CF_API_TOKEN, CF_ZONE_ID,
+CF_ZONE_NAME et VPS_IP (token avec permission Zone.DNS Edit). Sinon : exit 2 avec un message
 clair — le script ne s'exécute jamais « à moitié ».
 
 Modes :
@@ -10,7 +10,7 @@ Modes :
         vers 198.51.100.1 / 100::6400:1 (TEST-NET, noires) : Cloudflare
         ne peut plus proxifier vers l'origine morte, sa page d'erreur en
         remplace chaque site (maintenance-level, TLS intact).
-  dns-failover restore                  -> retour à 132.243.200.40 + purge
+  dns-failover restore                  -> retour à l'IP du VPS (VPS_IP) + purge
         des AAAA (source de vérité : seulement IPv4 du VPS).
   dns-failover status                   -> état courant des records.
 
@@ -23,24 +23,15 @@ import urllib.request
 from pathlib import Path
 
 CF_ENV = Path("/opt/caddy/cf.env")
-HOSTNAMES = [
-    "auth", "jellyfin", "jellyseerr", "n8n", "pdf", "terminal", "radarr",
-    "sonarr", "prowlarr", "bazarr", "qbittorrent", "portainer", "proxmox",
-    "pihole", "logs", "garmin-map", "grafana", "status", "files", "kylie",
-    "vektor", "vault", "immich", "proxmenux", "pegaprox", "prometheus",
-    "bitmagnet",
-]
-ZONE_NAME = "mayoraz-net.ch"
-VPS_IP = "132.243.200.40"
 BLACKHOLE_V4 = "198.51.100.1"
 BLACKHOLE_V6 = "100::6400:1"
 API = "https://api.cloudflare.com/client/v4"
 
 
-def load_creds() -> tuple[str, str]:
+def load_creds() -> tuple[str, str, str, str]:
     if not CF_ENV.exists():
         print("NON ARMÉ : /opt/caddy/cf.env absent.")
-        print("Pour armer : créer cf.env avec CF_API_TOKEN=<token Zone.DNS Edit> et CF_ZONE_ID=<id zone mayoraz-net.ch>, chmod 600.")
+        print("Pour armer : créer cf.env avec CF_API_TOKEN=<token Zone.DNS Edit>, CF_ZONE_ID=<id de la zone>, CF_ZONE_NAME=<domaine> et VPS_IP=<IPv4 du VPS>, chmod 600.")
         raise SystemExit(2)
     creds = {}
     for line in CF_ENV.read_text().splitlines():
@@ -48,11 +39,11 @@ def load_creds() -> tuple[str, str]:
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             creds[k.strip()] = v.strip()
-    token, zone = creds.get("CF_API_TOKEN", ""), creds.get("CF_ZONE_ID", "")
-    if not token or not zone:
-        print("NON ARMÉ : CF_API_TOKEN / CF_ZONE_ID manquants dans cf.env")
+    values = tuple(creds.get(k, "") for k in ("CF_API_TOKEN", "CF_ZONE_ID", "CF_ZONE_NAME", "VPS_IP"))
+    if not all(values):
+        print("NON ARMÉ : CF_API_TOKEN / CF_ZONE_ID / CF_ZONE_NAME / VPS_IP manquants dans cf.env")
         raise SystemExit(2)
-    return token, zone
+    return values
 
 
 def cf_request(method: str, path: str, token: str, body: dict | None = None) -> dict:
@@ -84,10 +75,10 @@ def main() -> int:
         print(__doc__)
         return 1
     mode = sys.argv[1]
-    token, zone = load_creds()
+    token, zone, zone_name, vps_ip = load_creds()
 
     records = zone_records(token, zone)
-    targets = [r for r in records if r["name"] == ZONE_NAME or r["name"].endswith(f".{ZONE_NAME}")]
+    targets = [r for r in records if r["name"] == zone_name or r["name"].endswith(f".{zone_name}")]
     changed = 0
 
     if mode == "status":
@@ -99,7 +90,7 @@ def main() -> int:
         reason = " ".join(sys.argv[2:]) or "raison non précisée"
         wanted = {4: BLACKHOLE_V4, 28: BLACKHOLE_V6}
     else:
-        wanted = {4: VPS_IP, 28: None}  # restore : AAAA supprimés
+        wanted = {4: vps_ip, 28: None}  # restore : AAAA supprimés
 
     by_name = {}
     for r in targets:

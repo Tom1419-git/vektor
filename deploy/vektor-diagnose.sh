@@ -52,7 +52,7 @@ case "$ACTION" in
     CODE=$(curl -s -o /dev/null -m 6 -w "%{http_code}" http://100.70.222.73:8011/ 2>/dev/null)
     echo "PVE → vektor-api (NetBird 8011): HTTP $CODE (404 attendu = joignable)"
     for dns in 192.168.1.70 192.168.1.62; do
-      dig "@$dns" mayoraz-net.ch +short +time=2 +tries=1 >/dev/null 2>&1 \
+      dig "@$dns" "${HOME_DOMAIN:-example.com}" +short +time=2 +tries=1 >/dev/null 2>&1 \
         && echo "DNS $dns: OK" || echo "DNS $dns: KO"
     done
     ;;

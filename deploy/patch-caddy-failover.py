@@ -6,7 +6,7 @@
   (fichier /config/maintenance/index.html monté dans le conteneur) sur
   erreur d'infrastructure, SANS masquer l'état réel (status 502 conservé
   pour que Kuma/les moniteurs continuent de voir DOWN et alertent Vektor).
-- Ajoute un site racine mayoraz-net.ch (page de maintenance file_server)
+- Ajoute un site racine example.com (page de maintenance file_server)
   uniquement si le domaine se résout en DNS.
 - Idempotent : réexécution sans effet si déjà patché.
 - Écriture in-place (open(w)+fsync) : le Caddyfile est un bind-mount
@@ -37,7 +37,7 @@ HANDLE_ERRORS = [
 
 APEX = [
     "",
-    "mayoraz-net.ch {",
+    "example.com {",
     "\timport access_log",
     "\timport comp",
     "\ttls internal",
@@ -90,16 +90,16 @@ def main() -> int:
         text = "\n".join(lines)
         changed.append(f"handle_errors 502/503/504 inséré dans (access_log) avant la ligne {end + 1}")
 
-    if "\nmayoraz-net.ch {" in text or text.startswith("mayoraz-net.ch {"):
+    if "\nexample.com {" in text or text.startswith("example.com {"):
         print("site racine: déjà présent")
     else:
         try:
-            ip = socket.gethostbyname("mayoraz-net.ch")
+            ip = socket.gethostbyname("example.com")
         except OSError:
-            print("site racine: IGNORÉ (mayoraz-net.ch ne se résout pas en DNS)")
+            print("site racine: IGNORÉ (example.com ne se résout pas en DNS)")
         else:
             text = text.rstrip("\n") + "\n" + "\n".join(APEX) + "\n"
-            changed.append(f"site racine mayoraz-net.ch ajouté (DNS -> {ip})")
+            changed.append(f"site racine example.com ajouté (DNS -> {ip})")
 
     if not changed:
         print("aucun changement")
