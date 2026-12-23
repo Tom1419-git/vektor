@@ -65,13 +65,16 @@ async def test_canal_web_expose_page_et_chat(monkeypatch):
         async def add_message(self, *a, **k):
             pass
 
-        async def history(self, *a, **k):
+        async def context(self, *a, **k):
+            return "", []
+
+        async def to_compact(self, *a, **k):
             return []
 
         async def close(self):
             pass
 
-    async def fake_agent(memory, text, history, user_key="default"):
+    async def fake_agent(memory, text, history, user_key="default", **kw):
         return f"réponse à : {text}"
 
     monkeypatch.setattr(app_main, "memory", FakeMemory())
@@ -132,10 +135,13 @@ async def test_canal_web_commandes_directes(monkeypatch):
         async def add_message(self, *a, **k):
             pass
 
-        async def history(self, *a, **k):
+        async def context(self, *a, **k):
+            return "", []
+
+        async def to_compact(self, *a, **k):
             return []
 
-    async def fake_agent2(memory, text, history, user_key="default"):
+    async def fake_agent2(memory, text, history, user_key="default", **kw):
         return "chat normal"
 
     monkeypatch.setattr(app_main, "memory", FakeMemory2())

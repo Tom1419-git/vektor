@@ -84,7 +84,6 @@ class TestIntegrationRapport:
     async def test_ligne_presente_dans_le_rapport(self):
         with patch.object(morning, "_hc_checks", return_value=None), \
              patch.object(morning, "_lvm_lines", return_value=[]), \
-             patch.object(morning, "_cis_line", return_value=(False, [])), \
              patch.object(morning, "_vps_ram_lines",
                           return_value=["🟢 RAM VPS : 8.0G dispo, swap 0.1G utilisés (min 24h : 7.2G)"]):
             report = await morning.morning_report()

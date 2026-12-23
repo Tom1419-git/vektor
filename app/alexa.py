@@ -207,15 +207,6 @@ def _voice_friendly(text: str) -> str:
     t = _re.sub(r"\s*:\s*", " : ", t)
     t = _re.sub(r"\.\s*\.", ".", t)
     return t
-    t = _re.sub(r"(\d)\s*j\b", r"\1 jours", t)
-    t = _re.sub(r"(\d)\s*h\b", r"\1 heures", t)
-    t = t.replace("CPU", "C P U").replace("RAM", "R A M")
-    t = t.replace("PVE", "P V E").replace("CT ", "C T ")
-    # pourcentages : 42% -> 42 pour cent
-    t = t.replace("%", " pour cent")
-    # phrases : aérer pour la synthèse vocale
-    t = t.replace(". ", ". ").replace("\n", " ")
-    return t
 
 
 def build_response(

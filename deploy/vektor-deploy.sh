@@ -62,6 +62,14 @@ command -v curl >/dev/null || { log "curl absent"; exit 1; }
 command -v jq >/dev/null || { log "jq absent (apt install jq)"; exit 1; }
 [[ -f "$DEPLOY_DIR/.env" ]] || { log ".env absent — abort"; exit 1; }
 
+# Version posée à la main sur le VPS et pas encore publiée sur GitHub : sans ce
+# verrou, le minuteur remettrait l'ancien tag 5 minutes plus tard (22/12/2026).
+# Le retirer une fois le dépôt à jour : rm /opt/vektor/PIN
+if [[ -f "$DEPLOY_DIR/PIN" ]]; then
+  log "déploiement automatique verrouillé ($(head -c 80 "$DEPLOY_DIR/PIN"))"
+  exit 0
+fi
+
 # ── 1. Tag cible : le plus récent, CI verte, pas encore déployé ─────────
 tag=""
 if [[ $force -eq 1 ]]; then

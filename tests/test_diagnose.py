@@ -32,7 +32,7 @@ class TestDetection:
 
     def test_pas_de_faux_positif(self):
         assert actions.detect_action("redémarre jellyfin") is None or \
-            actions.detect_action("redémarre jellyfin")[1].startswith("docker_restart")
+            actions.detect_action("redémarre jellyfin")[1] == "selfheal_media_jellyfin"
 
 
 class TestClasseAutonome:

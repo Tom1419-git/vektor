@@ -53,11 +53,11 @@ async def cloudflare_status() -> str:
 
 
 async def public_ip() -> str:
-    """IP publique actuelle du foyer — à comparer avec l'IP attendue (CrowdSec)."""
+    """IP publique de sortie du VPS, où tourne Vektor (pas celle du foyer)."""
     data = await _get_json(_IPIFY)
     if not data or "ip" not in data:
         return "🔴 IP publique indisponible (api.ipify.org injoignable)"
-    return f"🌐 IP publique du foyer : **{data['ip']}** — si elle a changé, home-ip-monitor doit l'avoir poussée au VPS (sinon vérifier CrowdSec)."
+    return f"🌐 IP publique du VPS : **{data['ip']}** (celle de la maison est suivie par home-ip-monitor)."
 
 
 async def clock_check() -> str:

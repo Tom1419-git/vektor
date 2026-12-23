@@ -36,7 +36,7 @@ ACTIONS_SSH_USER = os.environ.get("PVE_SSH_USER", "root")
 ACTION_PATTERNS: list[tuple[re.Pattern, str]] = [
     (
         re.compile(r"\bred[ée]marr\w*\s+(?:le\s+)?(?:conteneur\s+|container\s+)?jellyfin\b", re.I),
-        "docker_restart_102_jellyfin",
+        "selfheal_media_jellyfin",
     ),
     # Redémarrage Tdarr (transcodage) — libère la charge disque/CPU du PVE
     (
@@ -178,6 +178,26 @@ ACTION_PATTERNS: list[tuple[re.Pattern, str]] = [
         re.compile(r"\b(?:diagnosti[qc]u?e?|[ée]tat)\w*\s+(?:du\s+)?failover(?:\s+dns)?\b", re.I),
         "diagnose_failover",
     ),
+    # Réveil du PC fixe : paquet magique envoyé par le relais du CT 104.
+    (
+        re.compile(
+            r"\b(?:allume|r[ée]veille|d[ée]marre|boote?|lance)\w*\s+"
+            r"(?:le\s+|mon\s+|la\s+|mon\s+pc\s+)?"
+            r"(?:pc|ordinateur|tour|desktop|fixe|machine\s+fixe)\b"
+            r"|\bwake\s*(?:-|\s)?on\s*lan\b",
+            re.I,
+        ),
+        "pc_wake",
+    ),
+    # Extinction propre du PC fixe : arret systeme par SSH, meme relais CT 104.
+    (
+        re.compile(
+            r"\b(?:[\u00e9e]tein\w*|arr[\u00ea\u00e9e]te\w*|stoppe\w*|coupe\w*|shutdown|power\s*off)\b"
+            r"[^.!?]{0,30}?\b(?:pc|ordinateur|tour|desktop|fixe|machine\s+fixe)\b",
+            re.I,
+        ),
+        "pc_shutdown",
+    ),
 ]
 
 # Classe autonome (v1.7.0) : actions exécutables SANS confirmation OUI.
@@ -302,6 +322,12 @@ def propose(action: str, user_key: str) -> str:
         human = f"état des conteneurs Docker du CT {action[len('diagnose_docker_'):]} (lecture seule)"
     elif action.startswith("diagnose_disk_"):
         human = f"usage disque du CT {action[len('diagnose_disk_'):]} (lecture seule)"
+    elif action == "selfheal_media_jellyfin":
+        human = "contrôle de Jellyfin, puis redémarrage du service s'il ne répond pas (CT 102)"
+    elif action == "pc_wake":
+        human = "réveil du PC fixe (paquet magique depuis le CT 104)"
+    elif action == "pc_shutdown":
+        human = "extinction propre du PC fixe (arrêt système, 45 s de délai)"
     else:
         human = action
     return (
@@ -356,9 +382,8 @@ async def _execute(action: str) -> str:
     if action.startswith("docker_updates_"):
         timeout = 900
     elif action in {
-        "selfheal_media_jellyfin", "selfheal_media_immich", "selfheal_media_authelia",
+        "selfheal_media_jellyfin", "selfheal_media_immich",
         "selfheal_media_reset_jellyfin", "selfheal_media_reset_immich",
-        "selfheal_media_reset_authelia",
     }:
         timeout = 240
     else:

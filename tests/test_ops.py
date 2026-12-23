@@ -88,6 +88,7 @@ async def test_ops_report_complet_avec_monitoring_fake(monkeypatch):
     monkeypatch.setattr(ops.watch_mod, "monitoring_report", fake_monitoring)
     monkeypatch.setattr(ops.watch_mod, "backups_report", fake_backups)
 
+    monkeypatch.setattr(ops, "deployed_version", lambda: None)
     report = await ops.ops_report()
     assert report.startswith("🛰️")
     assert "Version déployée : inconnue" in report
