@@ -2,7 +2,7 @@
 
 Une seule logique pour tous les canaux : boutons Telegram, Siri (raccourci
 iPhone), Echo. L'état et la « soirée film » viennent du portail
-(home.mayoraz-net.ch), qui sait déjà ce qui est normal ou non, notamment la
+de la maison, qui sait déjà ce qui est normal ou non, notamment la
 nuit quand le Proxmox dort. Aucun secret de plus ici : l'appel est
 authentifié par le jeton d'API que les deux services partagent déjà.
 """

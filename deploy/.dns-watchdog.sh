@@ -9,7 +9,7 @@
 # Logique (toutes les 5 min via systemd timer) :
 #   1. Sonde 3 domaines témoins via 127.0.0.1:53 (pihole local) :
 #      un "global" (cloudflare.com), un "répandu" (github.com), le
-#      domaine maison (mayoraz-net.ch). Un échec = NOERROR sans
+#      domaine maison (HOME_DOMAIN). Un échec = NOERROR sans
 #      réponse OU NXDOMAIN OU timeout.
 #   2. Si >= 2 échecs consécutifs (fichier d'état) ET anti-flap OK
 #      (pas plus d'1 restart / 30 min) :
@@ -31,7 +31,7 @@ FLAP_WINDOW_S=1800        # 30 min entre deux interventions max
 FAIL_THRESHOLD=2          # échecs consécutifs avant d'agir
 DIG_TIMEOUT=4
 
-DOMAINS="cloudflare.com github.com mayoraz-net.ch"
+DOMAINS="cloudflare.com github.com ${HOME_DOMAIN:-example.com}"
 
 mkdir -p "$STATE_DIR"
 
