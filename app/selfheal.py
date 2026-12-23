@@ -1,48 +1,24 @@
 """Auto-réparation Vektor : webhook Grafana -> diagnostic -> action sûre.
 
 Principe : alertes critiques uniquement, actions explicitement allowlistées,
-anti-tempête et rapports Telegram narratifs. Les réparations média sont
+anti-tempête et rapports narratifs. Les rapports sont RENVOYÉS à
+l'appelant (kuma-bridge, sur l'hôte) qui les confie au relais de
+notifications : Vektor n'écrit jamais lui-même sur Telegram. Les réparations média sont
 vérifiées côté PVE et ne modifient ni données ni configuration.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 import time
 from datetime import datetime, timezone
 
-import httpx
-
 from . import actions
 
-TG_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 _COOLDOWN_S = 1800
 _LAST_RUN: dict[str, float] = {}
 _ACTIVE_ALERTS: dict[str, dict[str, str]] = {}
 logger = logging.getLogger("vektor.selfheal")
-_MEDIA_ACTIONS = {"selfheal_media_jellyfin", "selfheal_media_immich", "selfheal_media_authelia"}
-
-
-async def _tg(text: str) -> bool:
-    if not TG_BOT_TOKEN or not TG_CHAT_ID:
-        logger.warning("Rapport d'incident non envoyé : configuration Telegram absente")
-        return False
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            for offset in range(0, max(len(text), 1), 3800):
-                response = await client.post(
-                    f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
-                    data={"chat_id": TG_CHAT_ID, "text": text[offset : offset + 3800]},
-                )
-                response.raise_for_status()
-                if not response.json().get("ok"):
-                    raise httpx.HTTPError("Telegram API a refusé l'envoi")
-        return True
-    except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("Envoi du rapport Telegram impossible: %s", exc.__class__.__name__)
-        return False
+_MEDIA_ACTIONS = {"selfheal_media_jellyfin", "selfheal_media_immich"}
 
 
 def _alert_key(alert: dict, title: str) -> str:
@@ -63,10 +39,6 @@ def _probable_cause(title: str, annotations: dict) -> str:
         return "Le contrôle de santé de l’API Immich est en échec."
     if "backup" in t and any(w in t for w in ("échec", "echec", "failed")):
         return "Le contrôle signale un échec de sauvegarde ; la cause exacte reste à diagnostiquer."
-    if "authelia" in t or "auth.mayoraz-net.ch" in t or any(
-        w.strip(".,:;!()[]-") in ("auth", "sso") for w in t.split()
-    ):
-        return "Le contrôle de santé du SSO Authelia est en échec ; le gardien sso-switch (VPS) peut déjà servir les sites depuis la réplique."
     detail = str(annotations.get("description") or annotations.get("summary") or "").strip()
     if detail:
         return f"Cause non déterminée automatiquement. Détail Grafana : {detail[:400]}"
@@ -77,10 +49,8 @@ def _action_label(action: str) -> str:
     return {
         "pve_fstrim": "lancer fstrim sur le stockage Proxmox",
         "docker_restart_107_qbittorrent": "redémarrer qBittorrent (CT 107)",
-        "bot_recreate": "déclencher le watchdog du bot Vektor Telegram",
         "selfheal_media_jellyfin": "vérifier puis redémarrer Jellyfin (CT 102, systemd)",
         "selfheal_media_immich": "vérifier puis redémarrer le serveur Immich (CT 109)",
-        "selfheal_media_authelia": "vérifier puis redémarrer Authelia (CT 104, SSO)",
     }.get(action, action)
 
 
@@ -126,10 +96,7 @@ def _incident_report(
             lines.append(f"Action prise : {_action_label(prior_action)}.")
             if prior_action in _MEDIA_ACTIONS:
                 lines.append("Garde-fous : cooldown 30 min, deux tentatives maximum ; aucune restauration de données/configuration, DB ou photos.")
-                if prior_action == "selfheal_media_authelia":
-                    lines.append("Rollback de données : volontairement absent ; la DB (CT 106) et la configuration Authelia ne sont pas touchées.")
-                else:
-                    lines.append("Rollback de données : volontairement absent pour protéger Immich et Jellyfin.")
+                lines.append("Rollback de données : volontairement absent pour protéger Immich et Jellyfin.")
             if prior_error:
                 lines.extend([f"Résultat de l’action : échec ({prior_error[:300]}).", "Le retour résolu a ensuite été observé par Grafana."])
             elif prior_result:
@@ -167,10 +134,7 @@ def _incident_report(
                 else:
                     lines.append(f"Résultat : {action_result[:500]}")
                 if action in _MEDIA_ACTIONS:
-                    if action == "selfheal_media_authelia":
-                        lines.append("Garde-fous : cooldown 30 min et deux tentatives maximum ; seul le conteneur Authelia est redémarré, la DB (CT 106) et la configuration ne sont jamais touchées.")
-                    else:
-                        lines.append("Garde-fous : cooldown 30 min et deux tentatives maximum par service ; aucun rollback de données/configuration, DB ou photos.")
+                    lines.append("Garde-fous : cooldown 30 min et deux tentatives maximum par service ; aucun rollback de données/configuration, DB ou photos.")
                 lines.append("Vérification : le webhook ne remplace pas le suivi Grafana/Kuma.")
                 lines.append("Conseil : si l’alerte persiste, lancer /diag puis consulter les journaux du service.")
             else:
@@ -193,8 +157,7 @@ def _match_rule(title: str) -> str | None:
         return "pve_fstrim"
     if "qbittorrent" in t and ("unhealthy" in t or "down" in t):
         return "docker_restart_107_qbittorrent"
-    if "vektor-telegram" in t and "down" in t:
-        return "bot_recreate"
+    # vektor-telegram : bot-watchdog.timer (hôte) le relance déjà toutes les 5 min.
     if "backup" in t and any(w in t for w in ("échec", "echec", "failed")):
         return None
     fault = ("down", "unhealthy", "indisponible", "offline", "panne", "échec", "echec", "failed", "not up")
@@ -202,11 +165,15 @@ def _match_rule(title: str) -> str | None:
         return "selfheal_media_jellyfin"
     if "immich" in t and any(marker in t for marker in fault):
         return "selfheal_media_immich"
-    if ("authelia" in t or "auth.mayoraz-net.ch" in t or any(
-        w.strip(".,:;!()[]-") in ("auth", "sso") for w in t.split()
-    )) and any(marker in t for marker in fault):
-        return "selfheal_media_authelia"
     return None
+
+
+def _report_level(action: str | None, error: str) -> str:
+    """Seule une réparation tentée et ratée mérite d'interrompre Thomas : le
+    portail et Kuma annoncent déjà les pannes elles-mêmes."""
+    if not action:
+        return "noise"
+    return "urgent" if error else "useful"
 
 
 async def _run_media_action(action: str) -> tuple[str, str, str]:
@@ -233,7 +200,7 @@ async def handle_grafana_webhook(payload: dict) -> dict:
     alerts = payload.get("alerts") or []
     acted: list[str] = []
     skipped: list[str] = []
-    reports: list[str] = []
+    reports: list[dict[str, str]] = []
     for alert in alerts:
         if not isinstance(alert, dict):
             skipped.append("?")
@@ -259,13 +226,13 @@ async def handle_grafana_webhook(payload: dict) -> dict:
             if previous is None:
                 skipped.append(f"{title or '?'} (résolution sans incident suivi)")
                 continue
-            reports.append(_incident_report(
+            reports.append({"level": "useful" if previous.get("action") else "noise", "text": _incident_report(
                 title=title, severity=severity or previous.get("severity", ""),
                 annotations=annotations, detected_at=str(alert.get("startsAt") or previous.get("detected_at", "")),
                 started_at=previous.get("detected_at"), prior_action=previous.get("action") or None,
                 prior_result=previous.get("action_result", ""), prior_error=previous.get("action_error", ""),
                 prior_skipped_reason=previous.get("skipped_reason", ""), resolved=True,
-            ))
+            )})
             continue
         if status != "firing":
             skipped.append(title or "?")
@@ -299,11 +266,11 @@ async def handle_grafana_webhook(payload: dict) -> dict:
                     "action_error": error,
                     "skipped_reason": reason,
                 })
-                reports.append(_incident_report(
+                reports.append({"level": _report_level(action, error), "text": _incident_report(
                     title=title, severity=severity, annotations=annotations, action=action,
                     action_result=result, action_error=error, skipped_reason=reason,
                     detected_at=previous.get("detected_at", ""),
-                ))
+                )})
                 if reason == "cooldown média anti-tempête actif (30 min)":
                     skipped.append(f"{title} (cooldown)")
                 elif error:
@@ -341,18 +308,7 @@ async def handle_grafana_webhook(payload: dict) -> dict:
             else:
                 _LAST_RUN[action] = now
                 try:
-                    if action == "bot_recreate":
-                        proc = await asyncio.create_subprocess_exec(
-                            "systemctl", "start", "bot-watchdog.service",
-                            stdout=asyncio.subprocess.DEVNULL,
-                            stderr=asyncio.subprocess.DEVNULL,
-                        )
-                        code = await proc.wait()
-                        action_result = f"bot-watchdog.service déclenché (code de sortie {code})"
-                        if code != 0:
-                            action_error = f"systemctl start a renvoyé {code}"
-                    else:
-                        action_result = (await actions._execute(action)).strip()
+                    action_result = (await actions._execute(action)).strip()
                     if action_error:
                         skipped.append(f"{title} -> {action_error}")
                     elif _action_failed(action_result):
@@ -380,17 +336,13 @@ async def handle_grafana_webhook(payload: dict) -> dict:
             "action_error": action_error,
             "skipped_reason": skipped_reason,
         }
-        reports.append(_incident_report(
+        reports.append({"level": _report_level(action, action_error), "text": _incident_report(
             title=title, severity=severity, annotations=annotations, action=action,
             action_result=action_result, action_error=action_error,
             skipped_reason=skipped_reason, detected_at=detected_at,
-        ))
+        )})
 
-    reports_sent = 0
-    for report in reports:
-        if await _tg(report):
-            reports_sent += 1
-    return {"acted": acted, "skipped": skipped, "reports_generated": len(reports), "reports_sent": reports_sent}
+    return {"acted": acted, "skipped": skipped, "reports_generated": len(reports), "reports": reports}
 
 
 def detect_cancel_qbit(text: str) -> bool:

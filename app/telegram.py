@@ -3,7 +3,7 @@ import logging
 import os
 
 import httpx
-from telegram import Update, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 from telegram.constants import ChatAction
 from telegram.ext import (
     Application,
@@ -135,12 +135,20 @@ def is_allowed(update: Update) -> bool:
     return bool(update.effective_user and update.effective_user.id in ALLOWED)
 
 
+KEYBOARD = ReplyKeyboardMarkup(
+    [["État", "Soirée film"], ["Allume le PC", "Annule la soirée"]],
+    resize_keyboard=True,
+    is_persistent=True,
+    input_field_placeholder="Écris une question",
+)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_allowed(update) and update.message:
         await update.message.reply_text(
-            "Vektor est prêt. Version lecture seule : je réponds aux questions "
-            "générales, je retrouve la documentation du homelab et je vérifie "
-            "l'état des services en direct. Envoie /help pour la liste."
+            "Vektor est prêt. Les boutons du bas répondent tout de suite. "
+            "Pour le reste, écris ta question ou envoie /help.",
+            reply_markup=KEYBOARD,
         )
 
 
@@ -374,7 +382,7 @@ async def qb_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def matin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Rapport matinal narratif à la demande (aussi poussé à 07:55)."""
+    """Rapport matinal narratif à la demande."""
     if not is_allowed(update) or not update.message:
         return
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
@@ -388,25 +396,6 @@ async def matin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Rapport matinal indisponible (API).")
         return
     await send_long(update.message, response.json()["report"])
-
-
-async def morning_push(context: ContextTypes.DEFAULT_TYPE):
-    """Job horaire : pousse le rapport matinal à 07:55 (lun-dim)."""
-    import datetime
-
-    if datetime.datetime.now().hour != 7 or datetime.datetime.now().minute > 10:
-        return
-    if not ALLOWED:
-        return
-    try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.get(MORNING_URL, headers=HEADERS)
-        if response.status_code == 200:
-            await context.bot.send_message(
-                chat_id=next(iter(ALLOWED)), text=response.json()["report"]
-            )
-    except httpx.HTTPError:
-        return
 
 
 async def ops_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -525,6 +514,9 @@ async def send_long(message, text: str) -> None:
         await message.reply_text(text[i : i + 3800])
 
 
+SLOW_NOTICE_S = 25
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update) or not update.message or not update.message.text:
         return
@@ -535,10 +527,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "text": update.message.text,
     }
     try:
-        # 360 s : une réponse multi-tâches peut enchaîner plusieurs tours
-        # d'outils (v1.4.0), soit 3+ inférences LLM sur CPU.
-        async with httpx.AsyncClient(timeout=360) as client:
-            response = await client.post(API_URL, json=payload, headers=HEADERS)
+        # 600 s : PC éteint, le VPS calcule sans carte graphique et une
+        # question à plusieurs outils a déjà pris 424 s (17/12/2026).
+        async with httpx.AsyncClient(timeout=600) as client:
+            task = asyncio.create_task(client.post(API_URL, json=payload, headers=HEADERS))
+            done, _ = await asyncio.wait({task}, timeout=SLOW_NOTICE_S)
+            if not done:
+                await update.message.reply_text(
+                    "Je réfléchis encore. Si le PC est éteint, compte quelques minutes."
+                )
+            response = await task
     except httpx.HTTPError:
         await update.message.reply_text("Je n'arrive pas à joindre mon cerveau (API). Réessaie dans un instant.")
         return
@@ -682,12 +680,7 @@ if __name__ == "__main__":
     application.add_handler(CommandHandler("snapls", snapls_cmd))
     application.add_handler(CommandHandler("matin", matin_cmd))
     application.add_handler(CallbackQueryHandler(qb_callback, pattern="^qb:"))
-    if application.job_queue is not None:
-        # Garde-fou : l'extra [job-queue] est requis ; sans lui, job_queue
-        # est None et le bot crasherait au démarrage (vécu en v1.6.0).
-        application.job_queue.run_repeating(morning_push, interval=600, first=10)
-    else:
-        logger.warning("JobQueue absent : le push matinal 07:55 est désactivé")
+    # Pas de rapport poussé le matin : le digest du relais (11:15) joue ce rôle.
     application.add_handler(CommandHandler("pause", pause_cmd))
     application.add_handler(CommandHandler("resume", resume_cmd))
     application.add_handler(CommandHandler("ping", ping_cmd))

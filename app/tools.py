@@ -1,3 +1,4 @@
+from . import night
 import asyncio
 import os
 import re
@@ -156,7 +157,7 @@ async def _pve_node() -> str | None:
 async def pve_summary() -> str:
     node = await _pve_node()
     if not node:
-        return "PVE : API injoignable ou non configurée."
+        return await night.down_text()
     status = await _pve_get(f"/nodes/{node}/status")
     if not status:
         return "PVE : status du noeud indisponible."
@@ -181,7 +182,7 @@ async def pve_summary() -> str:
 async def pve_lxc_status() -> str:
     node = await _pve_node()
     if not node:
-        return "PVE : API injoignable ou non configurée."
+        return await night.down_text()
     cts = await _pve_get(f"/nodes/{node}/lxc")
     if not cts:
         return "PVE : liste des CTs indisponible."
@@ -201,7 +202,7 @@ async def pve_lxc_status() -> str:
 async def pve_storage_status() -> str:
     node = await _pve_node()
     if not node:
-        return "PVE : API injoignable ou non configurée."
+        return await night.down_text()
     storages = await _pve_get(f"/nodes/{node}/storage")
     if not storages:
         return "PVE : liste des stockages indisponible."
@@ -365,7 +366,7 @@ async def full_status_report() -> str:
                 icon = "⚠️" if pct >= 90 else "•"
                 lines.append(f"{icon} {storage.get('storage')} : {pct:.0f}% ({_fmt_gib(total - used)} libres)")
     else:
-        lines.append("\n🔴 **PVE** : API injoignable")
+        lines.append(f"\n⚙️ {await night.down_text()}")
 
     inv = await docker_inventory()
     if not inv.startswith("Canal") and not inv.startswith("Sortie"):
@@ -385,8 +386,8 @@ async def full_status_report() -> str:
         icon = "🟢" if ok else "🔴"
         lines.append(f"{icon} {name} : {result.split(': ', 1)[1] if ': ' in result else result}")
 
-    from datetime import datetime, timezone, timedelta
-    now = datetime.now(timezone(timedelta(hours=2)))
+    from datetime import datetime
+    now = datetime.now(night.TZ)
     lines.append(f"\n_ Rapport généré le {now.strftime('%d/%m à %H:%M')} — lecture seule_")
     return "\n".join(lines)
 

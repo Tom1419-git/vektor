@@ -1,24 +1,30 @@
 from contextlib import asynccontextmanager
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
+import re
 
 logger = logging.getLogger("uvicorn.error")
 from pathlib import Path
 
+from uuid import UUID
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from .config import get_settings
 from .memory import Memory
 from .rag import index_knowledge
-from .graph import run_agent
+from .graph import compact_later, run_agent
 from .tools import full_status_report, infra_live_report, model_card, seeds_report
 from .ping import ping_report
 from .ops import ops_report
 from . import watch as watch_mod
 from . import alexa as alexa_mod
+from . import voice as voice_mod
+from . import quick as quick_mod
+from . import actions as actions_mod
 
 memory = Memory()
 
@@ -114,7 +120,7 @@ class ChatResponse(BaseModel):
 
 
 def require_token(token: str | None):
-    if token != get_settings().vektor_api_token:
+    if not hmac.compare_digest((token or "").encode(), get_settings().vektor_api_token.encode()):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
@@ -135,7 +141,7 @@ async def grafana_webhook_endpoint(request: Request):
 
     expected = os.environ.get("VEKTOR_SELFHEAL_SECRET", "").strip()
     provided = request.headers.get("X-Vektor-Selfheal", "")
-    if not expected or provided != expected:
+    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
         raise HTTPException(status_code=403, detail="secret selfheal manquant ou invalide")
     try:
         payload = await request.json()
@@ -148,7 +154,7 @@ async def grafana_webhook_endpoint(request: Request):
         "acted": summary["acted"],
         "skipped_count": len(summary["skipped"]),
         "reports_generated": summary["reports_generated"],
-        "reports_sent": summary["reports_sent"],
+        "reports": summary["reports"],
     }
 
 
@@ -159,13 +165,56 @@ async def chat(request: ChatRequest, x_vektor_token: str | None = Header(default
         request.conversation_id, request.user_id, request.channel
     )
     await memory.add_message(conversation_id, "user", request.text)
-    history = await memory.history(conversation_id)
+    summary, history = await memory.context(conversation_id)
     # user_key = périmètre des confirmations d'actions (canal:user)
     response = await run_agent(
-        memory, request.text, history, user_key=f"{request.channel}:{request.user_id}"
+        memory,
+        request.text,
+        history,
+        user_key=f"{request.channel}:{request.user_id}",
+        summary=summary,
+        conversation_id=conversation_id,
     )
     await memory.add_message(conversation_id, "assistant", response)
+    asyncio.create_task(compact_later(memory, conversation_id))
     return ChatResponse(response=response, conversation_id=str(conversation_id))
+
+
+class VoiceRequest(BaseModel):
+    text: str = Field(default="", max_length=500)
+
+
+@app.post("/api/voice", response_class=PlainTextResponse)
+async def voice_endpoint(request: VoiceRequest, authorization: str | None = Header(default=None)):
+    """Siri et raccourcis iPhone : une phrase en entrée, une phrase en sortie.
+
+    Clé dédiée (voir voice.py). Aucune action d'écriture : elles gardent leur
+    confirmation dans Telegram ou sur le portail."""
+    if voice_mod.blocked():
+        raise HTTPException(status_code=429, detail="Trop d'essais")
+    if not voice_mod.check(authorization):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    text = request.text.strip() or "état"
+    if quick_mod.intent(text) in (None, "pc_off") and (
+        actions_mod.detect_action(text)
+        or re.fullmatch(r"\W*oui\W*", text, re.I)
+    ):
+        return "Cette action se confirme par écrit. Demande-la moi dans Telegram."
+    user_id = "thomas"
+    conversation_id = await memory.ensure_conversation(None, user_id, "voice")
+    await memory.add_message(conversation_id, "user", text)
+    summary, history = await memory.context(conversation_id)
+    try:
+        answer = await asyncio.wait_for(
+            run_agent(memory, text, history, user_key=f"voice:{user_id}",
+                      summary=summary, conversation_id=conversation_id),
+            timeout=50,
+        )
+    except asyncio.TimeoutError:
+        return "C'est plus long que prévu. Pose-moi cette question dans Telegram."
+    await memory.add_message(conversation_id, "assistant", answer)
+    asyncio.create_task(compact_later(memory, conversation_id))
+    return voice_mod.speakable(answer)
 
 
 @app.post("/api/alexa")
@@ -261,11 +310,14 @@ async def alexa_endpoint(request: Request):
             alexa_mod.progressive_loop(api_token, request_id, api_endpoint)
         )
         try:
-            history = await memory.history(conversation_id)
-            answer = await run_agent(memory, query, history)
+            summary, history = await memory.context(conversation_id)
+            answer = await run_agent(
+                memory, query, history, summary=summary, conversation_id=conversation_id
+            )
         finally:
             progress.cancel()
     await memory.add_message(conversation_id, "assistant", answer)
+    asyncio.create_task(compact_later(memory, conversation_id))
 
     return alexa_mod.build_response(
         alexa_mod._clean_for_voice(answer),
@@ -400,6 +452,31 @@ async def ping_endpoint(x_vektor_token: str | None = Header(default=None)):
     """Diagnostic du chemin LLM complet, maillon par maillon. Lecture seule."""
     require_token(x_vektor_token)
     return {"report": await ping_report()}
+
+
+@app.get("/api/summary")
+async def api_summary(
+    conversation_id: str | None = None,
+    user_id: str | None = None,
+    x_vektor_token: str | None = Header(default=None),
+):
+    """Ce que Vektor retient d'une conversation : résumé et messages bruts.
+
+    Lecture seule, aucun message n'est modifié. Sans `conversation_id`,
+    prend la conversation la plus récente de `user_id`."""
+    require_token(x_vektor_token)
+    cid = None
+    if conversation_id:
+        try:
+            cid = UUID(conversation_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="conversation_id invalide")
+    if cid is None and not user_id:
+        raise HTTPException(status_code=400, detail="conversation_id ou user_id requis")
+    view = await memory.summary_view(cid, user_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail="conversation inconnue")
+    return view
 
 
 @app.post("/api/reload-doc")
@@ -691,7 +768,15 @@ async def web_chat(request: WebChatRequest, x_vektor_token: str | None = Header(
         return ChatResponse(response=await command(), conversation_id="commande")
     conversation_id = await memory.ensure_conversation(None, "web-local", "web")
     await memory.add_message(conversation_id, "user", request.text)
-    history = await memory.history(conversation_id)
-    response = await run_agent(memory, request.text, history, user_key="web:web-local")
+    summary, history = await memory.context(conversation_id)
+    response = await run_agent(
+        memory,
+        request.text,
+        history,
+        user_key="web:web-local",
+        summary=summary,
+        conversation_id=conversation_id,
+    )
     await memory.add_message(conversation_id, "assistant", response)
+    asyncio.create_task(compact_later(memory, conversation_id))
     return ChatResponse(response=response, conversation_id=str(conversation_id))

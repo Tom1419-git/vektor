@@ -54,6 +54,38 @@ def sqlite_rows(query: str) -> list[tuple]:
     return json.loads(out.stdout)
 
 
+def home_quiet() -> bool:
+    """Nuit du Proxmox, ou réveil depuis moins de 45 min : les pannes vues par
+    Kuma sont alors prévues, rien à réparer ni à raconter."""
+    try:
+        witness_url = env_value("VEKTOR_WITNESS_URL")
+        if not witness_url:
+            return False
+        with urllib.request.urlopen(urllib.request.Request(
+                witness_url, headers={"User-Agent": "kuma-bridge"}), timeout=8) as r:
+            until = json.loads(r.read())["pve"].get("sleeping_until")
+        marker = STATE_DIR / "wake"
+        if until and time.time() < until + 2700:
+            STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+            marker.write_text(str(until))
+            return True
+        # Le témoin efface l'heure dès le réveil : on garde la dernière connue.
+        return marker.exists() and time.time() < float(marker.read_text()) + 2700 and time.localtime().tm_hour < 12
+    except Exception as exc:
+        log(f"témoin illisible ({exc.__class__.__name__}) — passe normale")
+        return False
+
+
+def relay(reports: list) -> None:
+    """Les rapports passent par le relais de tri, jamais directement par Telegram."""
+    for rep in reports:
+        try:
+            subprocess.run(["/usr/local/bin/notify-send", "vektor-selfheal", rep["level"]],
+                           input=rep["text"], text=True, timeout=20, check=True)
+        except (subprocess.SubprocessError, OSError, KeyError) as exc:
+            log(f"relais : rapport non transmis ({exc.__class__.__name__})")
+
+
 def vektor_api_ip() -> str | None:
     out = subprocess.run(
         ["docker", "inspect", "vektor-api",
@@ -66,11 +98,15 @@ def vektor_api_ip() -> str | None:
     return tokens[0] if tokens else None
 
 
-def selfheal_secret() -> str:
+def env_value(name: str) -> str:
     for line in ENV_FILE.read_text().splitlines():
-        if line.startswith("VEKTOR_SELFHEAL_SECRET="):
+        if line.startswith(f"{name}="):
             return line.split("=", 1)[1].strip()
     return ""
+
+
+def selfheal_secret() -> str:
+    return env_value("VEKTOR_SELFHEAL_SECRET")
 
 
 def post_alert(ip: str, secret: str, fingerprint: str, title: str,
@@ -91,8 +127,9 @@ def post_alert(ip: str, secret: str, fingerprint: str, title: str,
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             body = json.loads(resp.read().decode())
+        relay(body.pop("reports", []))
         log(f"POST {status} {fingerprint} ({title}) -> {json.dumps(body, ensure_ascii=False)[:200]}")
         return body
     except Exception as exc:
@@ -114,6 +151,8 @@ def save_state(state: dict) -> None:
 
 
 def main() -> int:
+    if home_quiet():
+        return 0
     monitors = sqlite_rows(
         "SELECT id,name FROM monitor WHERE active=1 ORDER BY id;"
     )
