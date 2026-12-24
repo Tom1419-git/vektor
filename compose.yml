@@ -2,6 +2,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: vektor-postgres
+    mem_limit: 512m
     environment:
       POSTGRES_DB: vektor
       POSTGRES_USER: vektor
@@ -21,6 +22,7 @@ services:
   ollama-bridge:
     image: alpine/socat
     container_name: vektor-ollama-bridge
+    mem_limit: 64m
     # namespace host : l'upstream NetBird est joignable depuis le host uniquement.
     # Le bind est limité à la passerelle du bridge Docker (172.20.0.1),
     # donc joignable des conteneurs mais PAS depuis Internet ni le LAN.
@@ -33,6 +35,7 @@ services:
       context: .
       network: host
     container_name: vektor-api
+    mem_limit: 512m
     env_file: .env
     # Les env du bot (VEKTOR_HC_*) ne passent PAS par compose : l'API lit
     # VEKTOR_HC_API_PING_URL directement dans le .env (env_file ci-dessus).
@@ -63,6 +66,7 @@ services:
       context: .
       network: host
     container_name: vektor-telegram
+    mem_limit: 256m
     command: ["python", "-m", "app.telegram"]
     env_file: .env
     environment:
