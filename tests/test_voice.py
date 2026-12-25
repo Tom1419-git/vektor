@@ -43,7 +43,7 @@ def test_phrase_lisible(client):
     assert client.calls == [("état", "voice:thomas")]
 
 
-@pytest.mark.parametrize("text", ["éteins le PC", "redémarre tdarr", "oui", "OUI !"])
+@pytest.mark.parametrize("text", ["éteins le PC", "redémarre jellyfin", "oui", "OUI !"])
 def test_aucune_ecriture(client, text):
     r = client.post("/api/voice", json={"text": text}, headers=OK)
     assert "Telegram" in r.text and client.calls == []
