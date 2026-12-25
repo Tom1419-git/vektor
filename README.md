@@ -102,7 +102,7 @@ pour éviter le démarrage à froid.
   DNS (sonde multi-résolveurs UDP/DoH) et monitoring (Healthchecks.io),
   disponibles en endpoints API et pour le LLM via le tool-calling
 - **Actions d'écriture à double confirmation** (proposition → `OUI` explicite,
-  TTL 2 min) : redémarrage Jellyfin, redémarrage Tdarr, redémarrage d'un LXC,
+  TTL 2 min) : redémarrage Jellyfin, redémarrage d'un LXC,
   redémarrage d'un conteneur Docker, rescan de bibliothèque Sonarr/Radarr,
   pause/reprise globale qBittorrent
 
