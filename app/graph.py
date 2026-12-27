@@ -230,6 +230,10 @@ async def _answer(
     if quick_reply is not None:
         trace["path"] = "rapide"
         return quick_reply
+    carnet_reply = await quick.carnet_reply(text, user_key)
+    if carnet_reply is not None:
+        trace["path"] = "carnet"
+        return carnet_reply
 
     # 1. Confirmation en attente ? (le OUI n'exécute QUE l'action proposée)
     confirmation = await actions.confirm_pending(text, user_key)

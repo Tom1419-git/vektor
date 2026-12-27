@@ -171,6 +171,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/snapls : liste des snapshots en cours\n"
             "/ping : diagnostic du chemin LLM (bridge, modèle, inférence)\n"
             "/reload : réindexer la documentation (après modification)\n"
+            "/carnet [mots] : ce qui a été fait sur l'infra (sans modèle, même PC éteint)\n"
             "/help : cette aide\n"
             "/forget : effacer toute ma mémoire de conversation\n\n"
             "Exemples :\n"
@@ -179,6 +180,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "- rescan la bibliothèque sonarr\n"
             "- mets les téléchargements en pause\n"
             "- redémarre jellyfin\n"
+            "- Qu'est-ce que j'ai changé sur Caddy ?\n"
             "- Explique-moi le DNS du réseau"
         )
 
@@ -546,6 +548,27 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_long(update.message, response.json()["response"])
 
 
+async def carnet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/carnet caddy : même chemin que la question posée en toutes lettres."""
+    if not is_allowed(update) or not update.message:
+        return
+    payload = {
+        "user_id": str(update.effective_user.id),
+        "channel": "telegram",
+        "text": " ".join(["carnet", *(context.args or [])]),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(API_URL, json=payload, headers=HEADERS)
+    except httpx.HTTPError:
+        await update.message.reply_text("Je n'arrive pas à lire le Carnet pour l'instant.")
+        return
+    if response.status_code != 200:
+        await update.message.reply_text("Je n'arrive pas à lire le Carnet pour l'instant.")
+        return
+    await send_long(update.message, response.json()["response"])
+
+
 async def post_init(application: Application) -> None:
     await application.bot.set_my_commands(
         [
@@ -561,6 +584,7 @@ async def post_init(application: Application) -> None:
             BotCommand("monitoring", "État des checks de monitoring"),
             BotCommand("ops", "Exploitation de Vektor (version, supervision)"),
             BotCommand("majlist", "Versions des conteneurs : actuelle vs disponible"),
+            BotCommand("carnet", "Ce qui a été fait sur l'infra : /carnet caddy"),
             BotCommand("snap", "Snapshot réversible d'un CT (purge auto 7 jours)"),
             BotCommand("snapls", "Liste des snapshots en cours"),
             BotCommand("forget", "Effacer la mémoire des conversations"),
@@ -685,6 +709,7 @@ if __name__ == "__main__":
     application.add_handler(CommandHandler("resume", resume_cmd))
     application.add_handler(CommandHandler("ping", ping_cmd))
     application.add_handler(CommandHandler("reload", reload_doc))
+    application.add_handler(CommandHandler("carnet", carnet_cmd))
     application.add_handler(CommandHandler("forget", forget))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     application.run_polling(allowed_updates=Update.ALL_TYPES)

@@ -35,6 +35,15 @@ _STATE = re.compile(
     r"|^(?:comment\s+(?:va|vont)\s+)(?:le\s+|les\s+|mon\s+|mes\s+|l\s?)?(?:serveurs?|infra|homelab)$"
 )
 
+# Historique : « carnet caddy », « qu'est-ce que j'ai changé sur Caddy ? », « quand ai-je mis à jour le VPS ? ».
+# Seulement le passé (avoir + participe) : « change le port de Caddy » reste une demande normale.
+_CARNET = re.compile(
+    r"^carnet\b"
+    r"|\b(?:j ai|ai je|on a|a t on|avons nous|a ete)\s+(?:\w+\s+){0,2}?"
+    r"(?:chang|modifi|touch|install|repar|supprim|configur|not|corrig|deplac|ajout|remplac|migr|fait|mis)(?:e|ee|es|ees)?\b"
+    r"|^(?:quels? sont (?:les|mes) )?derni(?:er|ere)s? (?:changement|modification|travaux)s?\b"
+)
+
 
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKD", text.lower())
@@ -61,12 +70,12 @@ def intent(text: str) -> str | None:
     return None
 
 
-async def _portal(action: str, who: str) -> str:
+async def _portal(action: str, who: str, q: str | None = None) -> str:
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.post(
                 f"{PORTAL_URL}/internal/voice",
-                json={"action": action, "who": who},
+                json={"action": action, "who": who, **({"q": q[:200]} if q else {})},
                 headers={"X-Vektor-Token": get_settings().vektor_api_token},
             )
         if r.status_code == 200:
@@ -75,6 +84,16 @@ async def _portal(action: str, who: str) -> str:
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         logger.warning("portail injoignable (%s) sur %s", exc.__class__.__name__, action)
     return "Je n'arrive pas à joindre le portail, je ne peux pas répondre pour l'instant."
+
+
+async def carnet_reply(text: str, user_key: str) -> str | None:
+    """Question sur l'historique du homelab : le portail lit le Carnet, sans modèle, donc aussi PC éteint.
+
+    Telegram seulement (liste blanche) : l'historique contient des adresses internes et des noms de clients,
+    il ne doit sortir ni par l'enceinte, ni par la voix."""
+    if not user_key.startswith("telegram:") or not _CARNET.search(normalize(text)):
+        return None
+    return await _portal("carnet", "Thomas", text)
 
 
 async def reply(text: str, who: str = "Thomas") -> str | None:
